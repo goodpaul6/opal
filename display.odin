@@ -218,6 +218,7 @@ editor_status_line_height :: proc(theme: ^Theme) -> f32 {
 editor_display_draw :: proc(
     ed: ^Editor, theme: ^Theme, width, height: i32, trace: ^Input_Frame_Trace = nil, show_status := true,
     rasters: ^Canvas_Font_Rasters = nil,
+    status_theme: ^Theme = nil,
 ) {
     tick: time.Tick
     bounds_size := ed.display.layout_size
@@ -265,7 +266,7 @@ editor_display_draw :: proc(
     when OPAL_TRACE_INPUT {
         if trace != nil do tick = time.tick_now()
     }
-    if show_status do editor_status_draw(ed, theme, width, height)
+    if show_status do editor_status_draw(ed, status_theme if status_theme != nil else theme, width, height)
     when OPAL_TRACE_INPUT {
         if trace != nil do trace.status = time.tick_since(tick)
     }

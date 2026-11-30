@@ -113,8 +113,11 @@ canvas_color_menu :: proc(board: ^Canvas, theme: ^Theme, width, height: i32) -> 
     return
 }
 
-canvas_color_picker_input :: proc(board: ^Canvas, theme: ^Theme, keys: []rl.KeyboardKey, width, height: i32) -> bool {
+canvas_color_picker_input :: proc(
+    board: ^Canvas, theme: ^Theme, keys: []rl.KeyboardKey, width, height: i32, mods: Editor_Key_Mod_State = {},
+) -> bool {
     for key in keys {
+        key := editor_escape_key(key, mods)
         #partial switch key {
             case .ESCAPE:
                 board.color_picker_open = false
@@ -159,8 +162,7 @@ canvas_draw_color_picker :: proc(board: ^Canvas, theme: ^Theme, width, height: i
         if focused || rl.CheckCollisionPointRec(mouse, rect) {
             rl.DrawRectangleRec(rect, display_selection_color(theme))
             if focused {
-                focus := LOTUS_FOCUS if theme.data.light else theme.data.accent_color
-                rl.DrawRectangleLinesEx(rect, 1, focus)
+                rl.DrawRectangleLinesEx(rect, 1, canvas_focus_color(theme))
             }
         }
         preset := CANVAS_CARD_COLORS[choice]

@@ -57,6 +57,8 @@ main :: proc() {
     }
     theme := theme_make(&default_theme_data, pixel_scale = initial_scale)
     defer theme_destroy(&theme)
+    document_theme: Document_Theme
+    defer if document_theme.scaled.data != nil do theme_destroy(&document_theme.scaled)
     if benchmark_startup do theme_ready = time.tick_now()
 
     ed: Editor
@@ -151,12 +153,13 @@ main :: proc() {
         }
         mouse_selection := false
         if !canvas_consumed {
-            mouse_selection = editor_mouse_select(&ed, &theme, mouse, rl.IsMouseButtonPressed(.LEFT),
+            layout_theme := &theme if canvas_mode && !board.expanded else document_theme_current(&document_theme, &theme)
+            mouse_selection = editor_mouse_select(&ed, layout_theme, mouse, rl.IsMouseButtonPressed(.LEFT),
                                                  rl.IsMouseButtonDown(.LEFT), rl.IsMouseButtonReleased(.LEFT))
         }
         shortcut_repeated := false
         if !canvas_consumed && len(chars) > 0 && (.CTRL in key_mods || .ALT in key_mods || command_down) {
-            shortcut_keys := [?]rl.KeyboardKey{.EQUAL, .MINUS, .A, .B, .C, .E, .F, .R, .V, .W}
+            shortcut_keys := [?]rl.KeyboardKey{.EQUAL, .MINUS, .LEFT_BRACKET, .A, .B, .C, .E, .F, .R, .V, .W}
             for key in shortcut_keys {
                 if rl.IsKeyPressedRepeat(key) && live_editor_shortcut_suppresses_chars(ed.mode, key, key_mods, command_down) {
                     shortcut_repeated = true
@@ -165,7 +168,7 @@ main :: proc() {
             }
         }
         if !canvas_consumed {
-            live_editor_handle_input(&ed, &theme, keys[:], chars[:], key_mods, command_down, shortcut_repeated)
+            live_editor_handle_input(&ed, &theme, keys[:], chars[:], key_mods, command_down, shortcut_repeated, &document_theme)
         }
 
         repeats := 0
@@ -190,7 +193,8 @@ main :: proc() {
             }
             if canvas_consumed {
                 if canvas_mode && !canvas_editor_active(&board) && board.prompt == .NONE && !board.color_picker_open && board.drag == .NONE &&
-                   board.key_mode != .G_PREFIX && repeat_mods - {.SHIFT} == {} &&
+                   board.key_mode != .G_PREFIX && board.key_mode != .YANK_PREFIX &&
+                   board.key_mode != .CONNECT_CREATE && repeat_mods - {.SHIFT} == {} &&
                    !(board.key_mode == .CONNECT && .SHIFT in repeat_mods) &&
                    canvas_key_direction(key, board.key_mode, repeat_mods) != {} {
                     repeat_key_held = true
@@ -202,7 +206,7 @@ main :: proc() {
                 continue
             }
             if live_editor_consumes_key(key, key_mods, command_down) ||
-                key == .V || ((key == .P || key == .C) && ed.mode != .INSERT && ed.mode != .COMMAND) {
+                key == .V || ((key == .P || key == .C || key == .Y) && ed.mode != .INSERT && ed.mode != .COMMAND) {
                 continue
             }
             repeat_key_held = true
@@ -265,6 +269,7 @@ main :: proc() {
                 frame_size[0], frame_size[1], frame_size[2], frame_size[3],
                 frame_trace,
                 &board if canvas_mode else nil,
+                &document_theme,
             )
         when OPAL_TRACE_INPUT {
             if frame_trace != nil do draw_end = time.tick_now()
@@ -287,7 +292,8 @@ main :: proc() {
                 draw := time.tick_diff(input_end, draw_end)
                 fmt.eprintf(
                     "input keys=%d chars=%d repeats=%d bytes=%d zoom=%d: input %.3f ms, caret %.3f ms, page %.3f ms, status %.3f ms, other draw %.3f ms, present/poll %.3f ms, frame start to present %.3f ms\n",
-                    len(keys), len(chars), repeats, len(ed.sb.buf), theme.zoom_level,
+                    len(keys), len(chars), repeats, len(ed.sb.buf),
+                    0 if canvas_mode && !board.expanded else document_theme_current(&document_theme, &theme).zoom_level,
                     time.duration_milliseconds(time.tick_diff(input_tick, input_end)),
                     time.duration_milliseconds(trace.caret), time.duration_milliseconds(trace.page),
                     time.duration_milliseconds(trace.status),
@@ -333,6 +339,7 @@ live_editor_shortcut_suppresses_chars :: proc(
 ) -> bool {
     if .CTRL in mods && live_zoom_shortcut_delta(key, mods, command_down) != 0 do return true
     key_mods := live_editor_key_mods(mods, command_down)
+    if editor_escape_key(key, key_mods) != key do return true
     if .CTRL in key_mods || .CMD in key_mods {
         if key == .V && mode != .COMMAND do return true
         if key == .C && mode == .VISUAL do return true
@@ -345,6 +352,7 @@ live_editor_shortcut_suppresses_chars :: proc(
 live_editor_handle_input :: proc(
     ed: ^Editor, theme: ^Theme, keys: []rl.KeyboardKey, chars: []rune,
     mods: Editor_Key_Mod_State, command_down, shortcut_repeated: bool,
+    document_theme: ^Document_Theme = nil,
 ) {
     // Cocoa GLFW already excludes Super-modified text from raylib's char queue.
     // Raylib does not associate Ctrl/Alt text with a key. Drop the frame's
@@ -364,7 +372,7 @@ live_editor_handle_input :: proc(
     key_mods := live_editor_key_mods(mods, command_down)
     for key in keys {
         if delta := live_zoom_shortcut_delta(key, mods, command_down); delta != 0 {
-            theme_set_zoom_level(theme, theme.zoom_level + delta)
+            document_theme_zoom(document_theme, theme, delta)
         } else if !live_editor_consumes_key(key, mods, command_down) {
             editor_handle_keypress(ed, key, key_mods)
         }
@@ -374,11 +382,13 @@ live_editor_handle_input :: proc(
 draw_editor_frame :: proc(
     ed: ^Editor, theme: ^Theme, width, height, pixel_width, pixel_height: i32,
     trace: ^Input_Frame_Trace = nil, board: ^Canvas = nil,
+    document_theme: ^Document_Theme = nil,
 ) {
     if width <= 0 || height <= 0 || pixel_width <= 0 || pixel_height <= 0 do return
     render_w := f32(width)
     render_h := f32(height)
-    theme_set_pixel_scale(theme, {f32(pixel_width) / render_w, f32(pixel_height) / render_h})
+    scale := [2]f32{f32(pixel_width) / render_w, f32(pixel_height) / render_h}
+    theme_set_pixel_scale(theme, scale)
 
     // Use the same logical projection on both targets. BeginDrawing applies
     // its own platform-specific DPI transform; BeginTextureMode does not.
@@ -413,8 +423,10 @@ draw_editor_frame :: proc(
     top := bar + min(PAGE_MARGIN_TOP, max(0, content_h - bar) / 2)
     bottom := max(top, content_h - PAGE_MARGIN_BOTTOM)
 
-    editor_display_begin(ed, theme, {margin_side, top, page_w, bottom - top})
-    editor_display_draw(ed, theme, width, height, trace, show_status = board == nil)
+    layout_theme := document_theme_current(document_theme, theme)
+    if layout_theme != theme do theme_set_pixel_scale(layout_theme, scale)
+    editor_display_begin(ed, layout_theme, {margin_side, top, page_w, bottom - top})
+    editor_display_draw(ed, layout_theme, width, height, trace, show_status = board == nil, status_theme = theme)
     editor_display_end(ed)
     if board != nil {
         canvas_draw_toolbar(board, ed, theme, width)

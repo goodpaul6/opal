@@ -19,6 +19,7 @@ Editor_Mode :: enum {
 Editor_Action :: enum {
     NONE,
     DELETE,
+    YANK,
     CHANGE,
     CHANGE_GO,
     GO,
@@ -569,8 +570,15 @@ editor_is_modifier_key :: proc(key: rl.KeyboardKey) -> bool {
     return false
 }
 
+editor_escape_key :: proc(key: rl.KeyboardKey, mods: Editor_Key_Mod_State) -> rl.KeyboardKey {
+    return .ESCAPE if key == .LEFT_BRACKET && mods == {.CTRL} else key
+}
+
 editor_handle_keypress :: proc(ed: ^Editor, key: rl.KeyboardKey, mods: Editor_Key_Mod_State) {
     if editor_is_modifier_key(key) do return
+    original_key := key
+    key := editor_escape_key(key, mods)
+    mods := {} if key != original_key else mods
     ed.mouse_selecting = false
 
     editor_update_state_indices(ed)
@@ -597,6 +605,11 @@ editor_handle_keypress :: proc(ed: ^Editor, key: rl.KeyboardKey, mods: Editor_Ke
             }
 
             switch ed.pending_action {
+                case .YANK:
+                    ed.pending_action = .NONE
+                    if key == .Y && mods == {} do editor_yank_line(ed)
+                    break outer_switch
+
                 case .CHANGE, .CHANGE_GO:
                     editor_change_motion(ed, key, mods)
                     break outer_switch
@@ -756,6 +769,11 @@ editor_handle_keypress :: proc(ed: ^Editor, key: rl.KeyboardKey, mods: Editor_Ke
                 break
             }
 
+            if key == .Y && mods == {} {
+                ed.pending_action = .YANK
+                break
+            }
+
             if key == .C && mods - {.SHIFT} == {} {
                 if .SHIFT in mods {
                     pos := word_caret_start(ed.sb.buf[:], ed.state.selection[0])
@@ -781,11 +799,6 @@ editor_handle_keypress :: proc(ed: ^Editor, key: rl.KeyboardKey, mods: Editor_Ke
         
         case .INSERT: {
             if key == .ESCAPE {
-                editor_undo_commit(ed)
-                ed.mode = .NORMAL
-            }
-
-            if key == .LEFT_BRACKET && .CTRL in mods {
                 editor_undo_commit(ed)
                 ed.mode = .NORMAL
             }
@@ -831,8 +844,6 @@ editor_handle_keypress :: proc(ed: ^Editor, key: rl.KeyboardKey, mods: Editor_Ke
                             ed.visual_inclusive = characterwise
                         }
                     }
-                case .LEFT_BRACKET:
-                    if .CTRL in mods do ed.mode = .NORMAL
                 case .J, .DOWN: te.move_to(&ed.state, .Down)
                 case .K, .UP: te.move_to(&ed.state, .Up)
                 case .H, .LEFT, .L, .RIGHT:

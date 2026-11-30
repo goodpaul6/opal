@@ -9,6 +9,99 @@ import "core:testing"
 import rl "vendor:raylib"
 
 @(test)
+test_canvas_pastes_yanked_card_beside_current_selection :: proc(t: ^testing.T) {
+    board: Canvas
+    canvas_init(&board)
+    defer canvas_destroy(&board)
+    ed: Editor
+    screen := [2]f32{1200, 800}
+    board.selected = canvas_add_card(&board, 1200, 0)
+    source := canvas_items(&board, "nodes")[0].(json.Object)
+    canvas_set(&source, "text", strings.clone("Draft"))
+    canvas_set(&source, "color", strings.clone("4"))
+    canvas_set(&source, "width", i64(280))
+    canvas_set(&source, "height", i64(112))
+    canvas_keyboard_key(&board, &ed, .Y, {}, screen)
+    canvas_keyboard_key(&board, &ed, .Y, {}, screen)
+    canvas_set(&source, "text", strings.clone("Changed after yank"))
+
+    anchor := canvas_add_card(&board, -17, 31)
+    canvas_add_card(&board, 280, 31) // Occupies the right lane.
+    board.selected = anchor
+    canvas_keyboard_key(&board, &ed, .P, {}, screen)
+    testing.expect_value(t, board.selected, 4)
+    testing.expect(t, !canvas_editor_active(&board))
+    card := canvas_items(&board, "nodes")[3].(json.Object)
+    testing.expect_value(t, canvas_node_rect(card), rl.Rectangle{-17, 224, 280, 112})
+    testing.expect_value(t, canvas_string(card, "text"), "Draft")
+    testing.expect_value(t, canvas_string(card, "color"), "4")
+    testing.expect(t, canvas_string(card, "id") != canvas_string(source, "id"))
+
+    canvas_keyboard_key(&board, &ed, .U, {}, screen)
+    testing.expect_value(t, len(canvas_items(&board, "nodes")), 3)
+    canvas_keyboard_key(&board, &ed, .R, {.CTRL}, screen)
+    testing.expect_value(t, len(canvas_items(&board, "nodes")), 4)
+}
+
+@(test)
+test_canvas_paste_aligned_with_selected_arrow :: proc(t: ^testing.T) {
+    board: Canvas
+    canvas_init(&board)
+    defer canvas_destroy(&board)
+    from := canvas_add_card(&board, 0, 10)
+    to := canvas_add_card(&board, 900, 10)
+    canvas_connect(&board, from, to, .RIGHT, .LEFT)
+    board.selected = from
+    canvas_yank_card(&board)
+    board.selected, board.selected_edge = 0, 1
+    canvas_paste_card(&board, {1200, 800})
+    card := canvas_items(&board, "nodes")[2].(json.Object)
+    testing.expect_value(t, canvas_node_rect(card), rl.Rectangle{616, 80, 252, 140})
+    testing.expect_value(t, board.selected_edge, 0)
+}
+
+@(test)
+test_canvas_paste_prefers_directions_in_order_and_finds_next_open_lane :: proc(t: ^testing.T) {
+    board: Canvas
+    canvas_init(&board)
+    defer canvas_destroy(&board)
+    from := canvas_add_card(&board, 0, 0)
+    anchor := rl.Rectangle{0, 0, 252, 140}
+    size := [2]f32{252, 140}
+    placements := [?][2]f32{{308, 0}, {0, 196}, {-308, 0}, {0, -196}}
+    for position in placements {
+        slot := canvas_paste_slot(&board, from, anchor, size, 28)
+        testing.expect_value(t, [2]f32{slot.x, slot.y}, position)
+        canvas_add_card(&board, i64(position.x), i64(position.y))
+    }
+    slot := canvas_paste_slot(&board, from, anchor, size, 28)
+    testing.expect_value(t, [2]f32{slot.x, slot.y}, [2]f32{0, 392})
+}
+
+@(test)
+test_canvas_control_bracket_cancels_active_modes :: proc(t: ^testing.T) {
+    board: Canvas
+    canvas_init(&board)
+    defer canvas_destroy(&board)
+    ed: Editor
+    theme: Theme
+    size := [2]f32{800, 600}
+    board.fit = false
+    board.selected = canvas_add_card(&board, 0, 0)
+    for key in ([?]rl.KeyboardKey{.G, .C, .C}) do canvas_keyboard_key(&board, &ed, key, {}, size)
+    canvas_keyboard_key(&board, &ed, .LEFT_BRACKET, {.CTRL}, size)
+    testing.expect_value(t, board.key_mode, Canvas_Key_Mode.NORMAL)
+    testing.expect_value(t, board.selected, 1)
+
+    canvas_begin_prompt(&board, .COMMAND)
+    canvas_handle_input(&board, &ed, &theme, {.LEFT_BRACKET}, {'['}, {.CTRL}, 800, 600)
+    testing.expect_value(t, board.prompt, Canvas_Prompt.NONE)
+    testing.expect(t, canvas_open_color_picker(&board))
+    canvas_handle_input(&board, &ed, &theme, {.LEFT_BRACKET}, {}, {.CTRL}, 800, 600)
+    testing.expect(t, !board.color_picker_open)
+}
+
+@(test)
 test_canvas_card_colors_apply_to_selection_and_round_trip :: proc(t: ^testing.T) {
     dir, err := os.make_directory_temp("", "opal-canvas-colors-*", context.temp_allocator)
     if !testing.expect(t, err == nil) do return
@@ -589,6 +682,8 @@ test_canvas_keyboard_opens_inline_or_expanded :: proc(t: ^testing.T) {
     testing.expect(t, canvas_keyboard_key(&board, &ed, .I, {}, screen))
     testing.expect_value(t, len(canvas_items(&board, "nodes")), 1)
     testing.expect_value(t, board.selected, 1)
+    testing.expect(t, !canvas_editor_active(&board))
+    testing.expect(t, canvas_keyboard_key(&board, &ed, .I, {}, screen))
     testing.expect_value(t, board.editing, 1)
     testing.expect_value(t, ed.mode, Editor_Mode.INSERT)
     testing.expect(t, !board.expanded)
@@ -613,8 +708,9 @@ test_canvas_keyboard_opens_inline_or_expanded :: proc(t: ^testing.T) {
 
     canvas_finish_editing(&board, &ed)
     testing.expect(t, canvas_keyboard_key(&board, &ed, .A, {}, screen))
-    testing.expect_value(t, board.editing, 2)
-    right := canvas_node_rect(canvas_active_card(&board))
+    testing.expect_value(t, board.selected, 2)
+    testing.expect(t, !canvas_editor_active(&board))
+    right := canvas_node_rect(canvas_items(&board, "nodes")[1].(json.Object))
     first := canvas_node_rect(node)
     testing.expect_value(t, right.y, first.y)
     testing.expect_value(t, [2]f32{right.width, right.height}, [2]f32{first.width, first.height})
@@ -700,6 +796,64 @@ test_canvas_keyboard_navigation_nudge_and_cancel :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_canvas_directional_prefixes_place_cards_with_optional_edges :: proc(t: ^testing.T) {
+    size := [2]f32{800, 600}
+    keys := [?]rl.KeyboardKey{.H, .J, .K, .L}
+    expected := [?][2]f32{{-308, 0}, {0, 196}, {0, -196}, {308, 0}}
+    ports := [?][2]string{{"left", "right"}, {"bottom", "top"}, {"top", "bottom"}, {"right", "left"}}
+    for connected in ([?]bool{false, true}) {
+        for key, i in keys {
+            board: Canvas
+            canvas_init(&board)
+            defer canvas_destroy(&board)
+            ed: Editor
+            board.selected = canvas_add_card(&board, 0, 0)
+            canvas_keyboard_key(&board, &ed, .G, {}, size)
+            if connected {
+                canvas_keyboard_key(&board, &ed, .C, {}, size)
+                canvas_keyboard_key(&board, &ed, .C, {}, size)
+            }
+            canvas_keyboard_key(&board, &ed, key, {}, size)
+            testing.expect_value(t, board.selected, 2)
+            testing.expect(t, !canvas_editor_active(&board))
+            nodes := canvas_items(&board, "nodes")
+            if !testing.expect_value(t, len(nodes), 2) do continue
+            card := nodes[1].(json.Object)
+            testing.expect_value(t, [2]f32{canvas_coord(card, "x"), canvas_coord(card, "y")}, expected[i])
+            edges := canvas_items(&board, "edges")
+            if connected {
+                if !testing.expect_value(t, len(edges), 1) do continue
+                edge := edges[0].(json.Object)
+                testing.expect_value(t, canvas_string(edge, "fromSide"), ports[i][0])
+                testing.expect_value(t, canvas_string(edge, "toSide"), ports[i][1])
+            } else {
+                testing.expect_value(t, len(edges), 0)
+            }
+        }
+    }
+}
+
+@(test)
+test_canvas_chains_new_cards_until_insert_is_requested :: proc(t: ^testing.T) {
+    board: Canvas
+    canvas_init(&board)
+    defer canvas_destroy(&board)
+    board.fit = false
+    board.selected = canvas_add_card(&board, 0, 0)
+    ed: Editor
+    theme: Theme
+    canvas_handle_input(&board, &ed, &theme, {.G, .C, .C, .L, .G, .C, .C, .L}, {}, {}, 800, 600)
+    testing.expect_value(t, board.selected, 3)
+    testing.expect_value(t, len(canvas_items(&board, "edges")), 2)
+    testing.expect(t, !canvas_editor_active(&board))
+
+    canvas_handle_input(&board, &ed, &theme, {.I}, {}, {}, 800, 600)
+    defer if canvas_editor_active(&board) do canvas_finish_editing(&board, &ed)
+    testing.expect_value(t, board.editing, 3)
+    testing.expect_value(t, ed.mode, Editor_Mode.INSERT)
+}
+
+@(test)
 test_canvas_keyboard_creates_and_connects_markdown_cards :: proc(t: ^testing.T) {
     board: Canvas
     canvas_init(&board)
@@ -709,16 +863,18 @@ test_canvas_keyboard_creates_and_connects_markdown_cards :: proc(t: ^testing.T) 
     root := canvas_add_card(&board, 50, 200)
     board.selected = root
     canvas_keyboard_key(&board, &ed, .O, {.SHIFT}, size)
-    testing.expect_value(t, ed.mode, Editor_Mode.INSERT)
+    testing.expect(t, !canvas_editor_active(&board))
     nodes := canvas_items(&board, "nodes")
     above := nodes[1].(json.Object)
     testing.expect_value(t, canvas_coord(above, "x"), f32(56))
     testing.expect_value(t, canvas_coord(above, "y"), f32(0))
 
+    canvas_keyboard_key(&board, &ed, .I, {}, size)
+    testing.expect_value(t, ed.mode, Editor_Mode.INSERT)
     editor_begin_frame(&ed)
-    editor_handle_keypress(&ed, .ESCAPE, {})
+    editor_handle_keypress(&ed, .LEFT_BRACKET, {.CTRL})
     testing.expect(t, !board.finish_editing)
-    editor_handle_keypress(&ed, .ESCAPE, {})
+    editor_handle_keypress(&ed, .LEFT_BRACKET, {.CTRL})
     testing.expect(t, board.finish_editing)
     editor_end_frame(&ed)
     canvas_finish_editing(&board, &ed)
@@ -727,11 +883,13 @@ test_canvas_keyboard_creates_and_connects_markdown_cards :: proc(t: ^testing.T) 
     canvas_keyboard_key(&board, &ed, .G, {}, size)
     canvas_keyboard_key(&board, &ed, .C, {}, size)
     testing.expect_value(t, board.key_mode, Canvas_Key_Mode.CONNECT)
+    canvas_keyboard_key(&board, &ed, .C, {}, size)
+    testing.expect_value(t, board.key_mode, Canvas_Key_Mode.CONNECT_CREATE)
     canvas_keyboard_key(&board, &ed, .K, {.SHIFT}, size)
-    canvas_keyboard_key(&board, &ed, .A, {}, size)
-    testing.expect_value(t, ed.mode, Editor_Mode.INSERT)
+    canvas_keyboard_key(&board, &ed, .L, {}, size)
+    testing.expect(t, !canvas_editor_active(&board))
+    testing.expect_value(t, board.selected, 3)
     testing.expect_value(t, board.key_mode, Canvas_Key_Mode.NORMAL)
-    canvas_finish_editing(&board, &ed)
 
     nodes = canvas_items(&board, "nodes")
     right := nodes[2].(json.Object)
@@ -753,11 +911,14 @@ test_canvas_keyboard_creates_and_connects_markdown_cards :: proc(t: ^testing.T) 
     board.selected = root
     canvas_keyboard_key(&board, &ed, .G, {}, size)
     canvas_keyboard_key(&board, &ed, .C, {}, size)
-    canvas_keyboard_key(&board, &ed, .E, {}, size)
+    canvas_keyboard_key(&board, &ed, .L, {}, size)
     testing.expect_value(t, board.selected, 3)
-    canvas_keyboard_key(&board, &ed, .B, {}, size)
+    canvas_keyboard_key(&board, &ed, .H, {}, size)
     testing.expect_value(t, board.selected, root)
     canvas_keyboard_key(&board, &ed, .K, {}, size)
+    testing.expect_value(t, board.selected, 2)
+    testing.expect_value(t, len(canvas_items(&board, "nodes")), 3)
+    testing.expect_value(t, len(canvas_items(&board, "edges")), 1)
     canvas_keyboard_key(&board, &ed, .L, {.ALT}, size)
     canvas_keyboard_key(&board, &ed, .H, {.SHIFT}, size)
     canvas_keyboard_key(&board, &ed, .ENTER, {}, size)
@@ -800,6 +961,19 @@ test_canvas_mouse_can_choose_far_side_of_a_card :: proc(t: ^testing.T) {
         testing.expect(t, !canvas_edge_segment_overlaps(path.points[i], path.points[i + 1], b))
     }
     testing.expect(t, canvas_hit_path(path, canvas_path_midpoint(path)))
+}
+
+@(test)
+test_canvas_covered_outline_only_spans_occluding_rectangle :: proc(t: ^testing.T) {
+    rect := rl.Rectangle{30, 30, 40, 40}
+    for segment in ([?][2][2]f32{{{0, 50}, {100, 50}}, {{50, 100}, {50, 0}}, {{0, 0}, {100, 100}}}) {
+        span, ok := canvas_segment_in_rect(segment[0], segment[1], rect)
+        testing.expect(t, ok)
+        testing.expect_value(t, span, [2]f32{0.3, 0.7})
+    }
+    _, outside := canvas_segment_in_rect({0, 22}, {100, 22}, rect)
+    _, touching := canvas_segment_in_rect({0, 30}, {30, 30}, rect)
+    testing.expect(t, !outside && !touching)
 }
 
 @(test)

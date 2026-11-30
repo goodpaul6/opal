@@ -6,6 +6,16 @@ import rl "vendor:raylib"
 
 CANVAS_CARD_GAP :: 36
 
+canvas_placement_side :: proc(key: rl.KeyboardKey) -> Maybe(Canvas_Side) {
+    #partial switch key {
+        case .H: return Canvas_Side.LEFT
+        case .J: return Canvas_Side.BOTTOM
+        case .K: return Canvas_Side.TOP
+        case .L: return Canvas_Side.RIGHT
+    }
+    return nil
+}
+
 canvas_key_direction :: proc(key: rl.KeyboardKey, mode: Canvas_Key_Mode, mods: Editor_Key_Mod_State) -> [2]i32 {
     #partial switch key {
         case .H, .LEFT: return {-1, 0}
@@ -145,26 +155,28 @@ canvas_select_in_direction :: proc(board: ^Canvas, direction: [2]i32, size: [2]f
     }
 }
 
-canvas_adjacent_card :: proc(board: ^Canvas, from: int, side: Canvas_Side) -> [2]f32 {
+canvas_place_card :: proc(board: ^Canvas, from: int, card: rl.Rectangle, side: Canvas_Side, grid: f32) -> rl.Rectangle {
     nodes := canvas_items(board, "nodes")
-    source := canvas_node_rect(nodes[from - 1].(json.Object))
-    grid := f32(canvas_grid_step(board.zoom))
-    origin := canvas_round_to_grid({source.x, source.y}, grid)
-    dimensions := canvas_new_card_size(board.zoom)
-    card := rl.Rectangle{origin.x, origin.y, dimensions.x, dimensions.y}
-    canvas_place_beside(&card, source, side, grid)
+    card := card
     // Advance past an occupied slot while keeping the card in the same lane.
     for {
         blocked := false
         for item, i in nodes {
             if canvas_has_ancestor(board, from, i + 1) do continue
-            other := canvas_node_rect(item.(json.Object))
+            other := canvas_render_node_rect(board, item.(json.Object))
             if !rl.CheckCollisionRecs(card, other) do continue
             blocked = true
             canvas_place_beside(&card, other, side, grid)
         }
-        if !blocked do return {card.x, card.y}
+        if !blocked do return card
     }
+}
+
+canvas_adjacent_slot :: proc(anchor: rl.Rectangle, size: [2]f32, side: Canvas_Side, grid: f32) -> rl.Rectangle {
+    origin := canvas_round_to_grid({anchor.x, anchor.y}, grid)
+    slot := rl.Rectangle{origin.x, origin.y, size.x, size.y}
+    canvas_place_beside(&slot, anchor, side, grid)
+    return slot
 }
 
 canvas_place_beside :: proc(card: ^rl.Rectangle, other: rl.Rectangle, side: Canvas_Side, grid: f32) {
@@ -201,7 +213,7 @@ canvas_insert_first_card :: proc(board: ^Canvas, size: [2]f32) -> int {
     return index
 }
 
-canvas_open_adjacent :: proc(board: ^Canvas, ed: ^Editor, side: Canvas_Side, size: [2]f32) {
+canvas_create_adjacent :: proc(board: ^Canvas, side: Canvas_Side, size: [2]f32, beside_group := false) {
     if board.selected == 0 do canvas_select_in_direction(board, {}, size)
     connect := board.connect_from
     from := connect if connect != 0 else board.selected
@@ -211,11 +223,14 @@ canvas_open_adjacent :: proc(board: ^Canvas, ed: ^Editor, side: Canvas_Side, siz
         source := canvas_items(board, "nodes")[from - 1].(json.Object)
         parent := canvas_parent(board, from)
         point: [2]f32
-        if canvas_is_group(source) {
+        if canvas_is_group(source) && !beside_group {
             parent = from
             point = canvas_space_in_group(board, parent)
         } else {
-            point = canvas_adjacent_card(board, from, side)
+            grid := f32(canvas_grid_step(board.zoom))
+            slot := canvas_adjacent_slot(canvas_render_node_rect(board, source), canvas_new_card_size(board.zoom), side, grid)
+            slot = canvas_place_card(board, from, slot, side, grid)
+            point = {slot.x, slot.y}
         }
         source_side := board.connect_source_side.? or_else side
         opposite := Canvas_Side((int(side) + 2) % 4)
@@ -225,7 +240,6 @@ canvas_open_adjacent :: proc(board: ^Canvas, ed: ^Editor, side: Canvas_Side, siz
     }
     board.selected_edge = 0
     board.key_mode, board.connect_from = .NORMAL, 0
-    canvas_edit_card(board, ed, board.selected, true)
 }
 
 canvas_key_edge_anchors :: proc(board: ^Canvas) -> (a, b: rl.Rectangle, from_side, to_side: Canvas_Side) {
@@ -258,10 +272,10 @@ canvas_next_grid_line :: proc(value: i64, step: i64, direction: i32) -> i64 {
 
 canvas_keyboard_key :: proc(board: ^Canvas, ed: ^Editor, key: rl.KeyboardKey, mods: Editor_Key_Mod_State, size: [2]f32) -> bool {
     if editor_is_modifier_key(key) do return false
-    if key == .ESCAPE {
+    if editor_escape_key(key, mods) == .ESCAPE {
         if board.key_mode == .NORMAL do board.selected, board.selected_edge = 0, 0
         canvas_clear_visual(board)
-        if board.key_mode == .CONNECT {
+        if board.key_mode == .CONNECT || board.key_mode == .CONNECT_CREATE {
             board.selected = board.connect_from
             canvas_reveal_node(board, board.selected, size)
         }
@@ -270,6 +284,10 @@ canvas_keyboard_key :: proc(board: ^Canvas, ed: ^Editor, key: rl.KeyboardKey, mo
     }
     if board.key_mode == .G_PREFIX {
         board.key_mode = .NORMAL
+        if side, ok := canvas_placement_side(key).?; ok && mods == {} {
+            canvas_create_adjacent(board, side, size, beside_group = true)
+            return true
+        }
         if key == .B && mods == {} {
             index := canvas_create_group(board, size)
             canvas_reveal_node(board, index, size)
@@ -292,6 +310,11 @@ canvas_keyboard_key :: proc(board: ^Canvas, ed: ^Editor, key: rl.KeyboardKey, mo
         }
         return true
     }
+    if board.key_mode == .YANK_PREFIX {
+        board.key_mode = .NORMAL
+        if key == .Y && mods == {} do canvas_yank_card(board)
+        return true
+    }
 
     if board.key_mode == .NORMAL && (.CMD in mods || .CTRL in mods) {
         #partial switch key {
@@ -309,14 +332,27 @@ canvas_keyboard_key :: proc(board: ^Canvas, ed: ^Editor, key: rl.KeyboardKey, mo
         }
         return true
     }
+    if board.key_mode == .CONNECT && key == .C && mods == {} {
+        board.key_mode = .CONNECT_CREATE
+        board.selected = board.connect_from
+        canvas_reveal_node(board, board.selected, size)
+        return true
+    }
     direction := canvas_key_direction(key, board.key_mode, mods)
-    if board.key_mode == .CONNECT && direction != {} && (mods == {.ALT} || mods == {.SHIFT}) {
+    connecting := board.key_mode == .CONNECT || board.key_mode == .CONNECT_CREATE
+    if connecting && direction != {} && (mods == {.ALT} || mods == {.SHIFT}) {
         side := Canvas_Side.TOP
         if direction.x < 0 do side = .LEFT
         else if direction.x > 0 do side = .RIGHT
         else if direction.y > 0 do side = .BOTTOM
         if .ALT in mods do board.connect_source_side = side
         else do board.connect_target_side = side
+        return true
+    }
+    if board.key_mode == .CONNECT_CREATE {
+        if side, ok := canvas_placement_side(key).?; ok && mods == {} {
+            canvas_create_adjacent(board, side, size, beside_group = true)
+        }
         return true
     }
     if mods - {.SHIFT} != {} do return false
@@ -377,7 +413,7 @@ canvas_keyboard_key :: proc(board: ^Canvas, ed: ^Editor, key: rl.KeyboardKey, mo
     if key == .O || (key == .A && mods == {}) {
         side := Canvas_Side.RIGHT
         if key == .O do side = .TOP if .SHIFT in mods else .BOTTOM
-        canvas_open_adjacent(board, ed, side, size)
+        canvas_create_adjacent(board, side, size)
         return true
     }
     if board.key_mode == .CONNECT {
@@ -423,8 +459,10 @@ canvas_keyboard_key :: proc(board: ^Canvas, ed: ^Editor, key: rl.KeyboardKey, mo
                 canvas_reveal_edge(board, size)
                 canvas_edit_edge(board, ed, board.selected_edge)
             }
-            else if key == .I && len(canvas_items(board, "nodes")) == 0 do canvas_open_adjacent(board, ed, .RIGHT, size)
+            else if key == .I && len(canvas_items(board, "nodes")) == 0 do canvas_create_adjacent(board, .RIGHT, size)
         case .G: board.key_mode = .G_PREFIX
+        case .Y: board.key_mode = .YANK_PREFIX
+        case .P: canvas_paste_card(board, size)
         case .M, .R:
             if board.selected != 0 {
                 card := canvas_items(board, "nodes")[board.selected - 1].(json.Object)

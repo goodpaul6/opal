@@ -4,11 +4,13 @@ A native alternative to Obsidian. Only has the features I care about.
 
 Use `:theme` to toggle between dark and light, or choose one with `:theme dark` or `:theme light`. The command works in the canvas and the Markdown editor.
 
+Ctrl+[ works anywhere Esc does.
+
 ## Canvas
 
 Launch Opal to start a blank board, or pass a `.canvas` filename to reopen one.
 
-- Double-click empty space to create a Markdown card. You can also press `n` or use **New card**.
+- Double-click empty space to create a Markdown card. You can also press `n` or use **New card**. The new card stays selected on the canvas. Press `i` to start writing.
 - Select one or more cards and click **Color** to pick a tint. With the keyboard, open `:col` (short for `:color`), move with `j`/`k` or the arrow keys, and press Enter. Choose **Default** to clear the tint.
 - Drag a card to move it along the visible grid, or drag its bottom-right handle to resize it. When dragging a selection, the card you grab snaps and the others keep their relative positions. To connect cards, drag from a side handle and release near the side you want on the destination card.
 - Double-click an arrow or select it and press Enter to edit its label in place with the same editor as a card. Enter adds a line break. Press Cmd/Ctrl+Enter or click outside to finish. An empty label removes it.
@@ -23,11 +25,12 @@ Boards use [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/). Pass a Markdown 
 ### Keyboard canvas
 
 - Use `h`/`j`/`k`/`l` or the arrow keys to select cards by direction. Use `b` to go left and `e` to go right. Hold Shift with the directional keys to pan. Press `i` to create a grid-aligned first card on an empty board or start writing in the selection. Press Enter to open the selected card in Normal mode. From the editor's Normal mode, Esc returns to the board.
-- Press `a` to append a card to the right, `o` to open one below, or `O` to open one above. The new card uses the same grid-aligned size as the first card at the current zoom and opens for writing in place.
+- Press `gh`, `gj`, `gk`, or `gl` to create a card to the left, below, above, or to the right. The new card becomes the selection, so you can chain these commands before pressing `i` to write. `a`, `o`, and `O` also create a card to the right, below, or above.
 - Press `m` and use `h`/`j`/`k`/`l` to move a card one visible grid line at a time. Enter places it and Esc cancels.
 - Press `r` to resize a card. Use `h`/`l` to narrow or widen it and `k`/`j` to shorten or lengthen it one grid line at a time. Enter applies the size and Esc cancels.
-- Press `g c` to start an arrow from the selected card. Navigate to an existing card and press Enter, or press `a`, `o`, or `O` to create and connect a new card. While connecting, hold Shift with `h`/`j`/`k`/`l` to choose the destination side, or hold Option/Alt to choose the source side.
+- Press `gc`, navigate with `h`/`j`/`k`/`l`, and press Enter to connect to an existing card. Press `gcc` followed by `h`/`j`/`k`/`l` to create a connected card in that direction. While connecting, hold Shift with the directional keys to choose the destination side, or hold Option/Alt to choose the source side.
 - The same directional keys move between cards and arrows. Press Enter on a highlighted arrow to edit its label. Tab also works as a shortcut to a nearby arrow.
+- Press `yy` on a card, then `p` to paste a copy beside the current selection. Opal tries right, below, left, and above. If all four adjacent spots are occupied, it uses the nearest open spot in those lanes.
 - Press `d` or `x` to remove the selected card or arrow, `u` to undo, or Ctrl+R to redo.
 
 ### Groups
@@ -52,7 +55,7 @@ On macOS, Cmd+Backspace deletes to the start of the line and Cmd+Forward Delete 
 
 In Normal mode, press `u` to undo and Ctrl+R to redo.
 
-Press Shift+V in Normal mode to select whole lines. Extend the selection with `j`/`k` or ↑/↓, then press `y` to copy or `d` to cut the selection to the system clipboard. In Normal mode, `p` pastes after the caret or line and Shift+P pastes before it. In Visual mode, `p` replaces the selection. Ctrl/Cmd+C copies the selection, and Ctrl/Cmd+V pastes in Normal, Visual, or Insert mode.
+Press `yy` in Normal mode to copy the current line to the system clipboard. Press Shift+V to select whole lines, extend the selection with `j`/`k` or ↑/↓, then press `y` to copy or `d` to cut. In Normal mode, `p` pastes after the caret or line and Shift+P pastes before it. In Visual mode, `p` replaces the selection. Ctrl/Cmd+C copies the selection, and Ctrl/Cmd+V pastes in Normal, Visual, or Insert mode.
 
 Press `v` in Normal mode to select characters. Extend the selection with arrows, `h`/`j`/`k`/`l`, or word motions such as `w`, `b`, and `e`. Dragging in the note enters the same mode. Use `y`, `d`, or `p` as usual.
 

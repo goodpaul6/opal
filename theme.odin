@@ -87,6 +87,29 @@ Theme :: struct {
     previous_zoom: ^Theme, // One inactive zoom level, with its own atlases.
 }
 
+Document_Theme :: struct {
+    active: bool,
+    scaled: Theme,
+}
+
+document_theme_current :: proc(document: ^Document_Theme, base: ^Theme) -> ^Theme {
+    if document != nil && document.active do return &document.scaled
+    return base
+}
+
+document_theme_zoom :: proc(document: ^Document_Theme, base: ^Theme, delta: int) {
+    if document == nil do return
+    current := document_theme_current(document, base)
+    level := clamp(current.zoom_level + delta, 0, len(base.data.zoom_level_to_font_sizes) - 1)
+    document.active = level != 0
+    if !document.active do return
+    if document.scaled.data == nil {
+        document.scaled = theme_make(base.data, level, base.pixel_scale)
+    } else {
+        theme_set_zoom_level(&document.scaled, level)
+    }
+}
+
 Canvas_Font_Rasters :: struct {
     body_pixels, zoom_level: i32,
     fonts: [Theme_Font_Variant]rl.Font,

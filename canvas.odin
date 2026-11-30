@@ -35,7 +35,7 @@ CANVAS_HISTORY_LIMIT :: 32
 
 Canvas_Prompt :: enum { NONE, OPEN, SAVE, CLOSE, COMMAND, CONFIRM_OPEN }
 Canvas_Drag :: enum { NONE, PAN, MOVE, RESIZE, CONNECT, MARQUEE }
-Canvas_Key_Mode :: enum { NORMAL, MOVE, RESIZE, CONNECT, G_PREFIX }
+Canvas_Key_Mode :: enum { NORMAL, MOVE, RESIZE, CONNECT, CONNECT_CREATE, G_PREFIX, YANK_PREFIX }
 Canvas_Side :: enum { TOP, RIGHT, BOTTOM, LEFT }
 CANVAS_SIDES :: [Canvas_Side]string{.TOP = "top", .RIGHT = "right", .BOTTOM = "bottom", .LEFT = "left"}
 CANVAS_GRID_STEP :: 28
@@ -58,6 +58,7 @@ Canvas :: struct {
     visual: bool,
     visual_anchor: int,
     visual_box: Maybe(rl.Rectangle),
+    yanked_card: json.Object,
 
     selected, selected_edge, editing: int, // One-based indices. Zero means no selection.
     editing_edge: int,
@@ -131,6 +132,7 @@ canvas_clear_history :: proc(history: ^[dynamic]Canvas_History) {
 canvas_destroy :: proc(board: ^Canvas) {
     for &rasters in board.rasters do canvas_font_rasters_destroy(&rasters)
     json.destroy_value(board.current.document)
+    json.destroy_value(board.yanked_card)
     canvas_clear_history(&board.undo)
     canvas_clear_history(&board.redo)
     delete(board.undo)
@@ -286,10 +288,7 @@ canvas_add_card :: proc(
     board: ^Canvas, x, y: i64, from := 0, from_side: Canvas_Side = .RIGHT, to_side: Canvas_Side = .LEFT,
     parent := 0,
 ) -> int {
-    if parent != 0 do canvas_push_undo(board)
-    else do canvas_record_undo(board, Canvas_Append{collection = "nodes", with_edge = from != 0})
     card := make(json.Object)
-    canvas_set(&card, "id", canvas_new_id(board))
     canvas_set(&card, "type", strings.clone("text"))
     canvas_set(&card, "x", x)
     canvas_set(&card, "y", y)
@@ -297,6 +296,17 @@ canvas_add_card :: proc(
     canvas_set(&card, "width", i64(dimensions.x))
     canvas_set(&card, "height", i64(dimensions.y))
     canvas_set(&card, "text", "")
+    return canvas_append_card(board, card, parent, from, from_side, to_side)
+}
+
+canvas_append_card :: proc(
+    board: ^Canvas, card: json.Object, parent: int, from := 0,
+    from_side: Canvas_Side = .RIGHT, to_side: Canvas_Side = .LEFT,
+) -> int {
+    if parent != 0 do canvas_push_undo(board)
+    else do canvas_record_undo(board, Canvas_Append{collection = "nodes", with_edge = from != 0})
+    card := card
+    canvas_set(&card, "id", canvas_new_id(board))
     canvas_set_parent(board, &card, parent)
     canvas_append(board, "nodes", card)
     index := len(canvas_items(board, "nodes"))

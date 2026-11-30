@@ -5,6 +5,25 @@ import "core:testing"
 import rl "vendor:raylib"
 
 @(test)
+test_editor_control_bracket_escapes_without_inserting_text :: proc(t: ^testing.T) {
+    ed: Editor
+    editor_init(&ed)
+    defer editor_destroy(&ed)
+    editor_begin_frame(&ed)
+    defer editor_end_frame(&ed)
+    for mode in ([?]Editor_Mode{.INSERT, .VISUAL, .COMMAND}) {
+        ed.mode = mode
+        live_editor_handle_input(&ed, nil, {.LEFT_BRACKET}, {'['}, {.CTRL}, false, false)
+        testing.expect_value(t, ed.mode, Editor_Mode.NORMAL)
+        testing.expect_value(t, editor_get_text(&ed), "")
+        testing.expect_value(t, len(ed.command.buf), 0)
+    }
+    ed.mode = .INSERT
+    live_editor_handle_input(&ed, nil, {.LEFT_BRACKET}, {'['}, {}, false, false)
+    testing.expect_value(t, editor_get_text(&ed), "[")
+}
+
+@(test)
 test_editor_loc :: proc(t: ^testing.T) {
     s := transmute([]byte) string("AAAA\nAAAA\nAAA")
 

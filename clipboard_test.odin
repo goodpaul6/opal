@@ -19,6 +19,45 @@ set_test_clipboard :: proc(ed: ^Editor, clip: ^strings.Builder) {
 }
 
 @(test)
+test_yy_yanks_current_line_and_pastes_linewise :: proc(t: ^testing.T) {
+    ed: Editor
+    editor_init(&ed)
+    defer editor_destroy(&ed)
+    clip := strings.builder_make()
+    defer strings.builder_destroy(&clip)
+    set_test_clipboard(&ed, &clip)
+    src :: "one\n\ncafé"
+    strings.write_string(&ed.sb, src)
+    strings.write_string(&clip, "previous")
+    caret :: len("one\n\nca")
+    ed.prev_frame_sel = {caret, caret}
+    editor_begin_frame(&ed)
+    defer editor_end_frame(&ed)
+
+    editor_handle_keypress(&ed, .Y, {})
+    testing.expect_value(t, strings.to_string(clip), "previous")
+    editor_handle_keypress(&ed, .ESCAPE, {})
+    editor_handle_keypress(&ed, .Y, {})
+    testing.expect_value(t, strings.to_string(clip), "previous")
+    editor_handle_keypress(&ed, .Y, {})
+    testing.expect_value(t, strings.to_string(clip), "café\n")
+    testing.expect_value(t, ed.state.selection, [2]int{caret, caret})
+    testing.expect_value(t, ed.mode, Editor_Mode.NORMAL)
+    testing.expect_value(t, editor_get_text(&ed), src)
+    testing.expect_value(t, len(ed.undos), 0)
+
+    editor_handle_keypress(&ed, .P, {})
+    testing.expect_value(t, editor_get_text(&ed), "one\n\ncafé\ncafé\n")
+    editor_handle_keypress(&ed, .U, {})
+    testing.expect_value(t, editor_get_text(&ed), src)
+
+    ed.state.selection = {len("one\n"), len("one\n")}
+    editor_handle_keypress(&ed, .Y, {})
+    editor_handle_keypress(&ed, .Y, {})
+    testing.expect_value(t, strings.to_string(clip), "\n")
+}
+
+@(test)
 test_visual_line_yank_and_linewise_put :: proc(t: ^testing.T) {
     ed: Editor
     editor_init(&ed)

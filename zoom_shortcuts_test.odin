@@ -24,6 +24,28 @@ test_live_zoom_shortcut_delta :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_editor_zoom_keeps_base_theme_for_canvas_and_controls :: proc(t: ^testing.T) {
+    sizes: [2]Theme_Font_Sizes
+    data := Theme_Data{zoom_level_to_font_sizes = sizes[:]}
+    base := Theme{data = &data}
+    base.fonts[.BODY].baseSize = 20
+    document := Document_Theme{scaled = Theme{data = &data, zoom_level = 1}}
+    document.scaled.fonts[.BODY].baseSize = 23
+    ed: Editor
+    testing.expect(t, document_theme_current(&document, &base) == &base)
+
+    live_editor_handle_input(&ed, &base, {.EQUAL}, {}, {.CTRL}, false, false, &document)
+    writing := document_theme_current(&document, &base)
+    testing.expect_value(t, writing.fonts[.BODY].baseSize, i32(23))
+    testing.expect_value(t, base.zoom_level, 0)
+    testing.expect_value(t, editor_status_line_height(&base), f32(32))
+
+    live_editor_handle_input(&ed, &base, {.MINUS}, {}, {.CTRL}, false, false, &document)
+    testing.expect(t, document_theme_current(&document, &base) == &base)
+    testing.expect_value(t, document.scaled.zoom_level, 1)
+}
+
+@(test)
 test_live_zoom_preserves_document_and_prompt :: proc(t: ^testing.T) {
     // A one-level theme lets us exercise dispatch and bounds without a GL context.
     sizes := [1]Theme_Font_Sizes{}

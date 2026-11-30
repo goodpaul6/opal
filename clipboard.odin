@@ -43,11 +43,11 @@ editor_visual_range :: proc(ed: ^Editor) -> [2]int {
 }
 
 @(private="file")
-editor_copy_visual :: proc(ed: ^Editor, selection: [2]int) -> bool {
+editor_copy_range :: proc(ed: ^Editor, selection: [2]int, characterwise: bool) -> bool {
     if ed.state.set_clipboard == nil do return false
     text := string(ed.sb.buf[selection[0]:selection[1]])
-    if ed.visual_characterwise && len(text) == 0 do return false
-    if !ed.visual_characterwise && (len(text) == 0 || text[len(text) - 1] != '\n') {
+    if characterwise && len(text) == 0 do return false
+    if !characterwise && (len(text) == 0 || text[len(text) - 1] != '\n') {
         with_newline, err := strings.concatenate({text, "\n"}, context.temp_allocator)
         if err != nil do return false
         text = with_newline
@@ -56,16 +56,21 @@ editor_copy_visual :: proc(ed: ^Editor, selection: [2]int) -> bool {
     ed.clipboard_charwise_size = 0
     // Plain-text clipboards lack Vim's register type. Remember characterwise
     // copies ending in a newline so they still paste at the character caret.
-    if ed.visual_characterwise && text[len(text) - 1] == '\n' {
+    if characterwise && text[len(text) - 1] == '\n' {
         ed.clipboard_charwise_size = len(text)
         ed.clipboard_charwise_hash = hash.fnv64a(transmute([]byte)text)
     }
     return true
 }
 
+editor_yank_line :: proc(ed: ^Editor) {
+    end := min(ed.state.line_end + 1, len(ed.sb.buf))
+    editor_copy_range(ed, {ed.state.line_start, end}, characterwise = false)
+}
+
 editor_yank_visual :: proc(ed: ^Editor) {
     selection := editor_visual_range(ed)
-    if editor_copy_visual(ed, selection) {
+    if editor_copy_range(ed, selection, ed.visual_characterwise) {
         ed.state.selection = {selection[0], selection[0]}
         ed.mode = .NORMAL
     }
@@ -73,7 +78,7 @@ editor_yank_visual :: proc(ed: ^Editor) {
 
 editor_change_visual :: proc(ed: ^Editor) {
     selected := editor_visual_range(ed)
-    editor_copy_visual(ed, selected)
+    editor_copy_range(ed, selected, ed.visual_characterwise)
     selection := selected
     if !ed.visual_characterwise {
         lines := editor_visual_lines(ed)
@@ -95,7 +100,7 @@ editor_delete_visual :: proc(ed: ^Editor) {
     }
     if selection[0] == selection[1] do return
 
-    editor_copy_visual(ed, selected)
+    editor_copy_range(ed, selected, ed.visual_characterwise)
     track_text_and_pos(ed)
     defer editor_undo_commit(ed)
     ed.state.selection = selection

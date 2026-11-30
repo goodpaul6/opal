@@ -265,15 +265,16 @@ canvas_hit_edge :: proc(board: ^Canvas, nodes: json.Array, mouse: [2]f32) -> int
     return 0
 }
 
-canvas_add_at :: proc(board: ^Canvas, ed: ^Editor, point: [2]f32) {
+canvas_add_at :: proc(board: ^Canvas, point: [2]f32) {
     pos := (point - board.pan) / board.zoom
     parent := canvas_group_at(board, pos)
     board.selected = canvas_add_card(board, i64(math.round(pos.x)), i64(math.round(pos.y)), parent = parent)
     board.selected_edge = 0
-    canvas_edit_card(board, ed, board.selected, true)
+    canvas_clear_visual(board)
+    board.last_click = 0
 }
 
-canvas_add_from_toolbar :: proc(board: ^Canvas, ed: ^Editor, width, height: f32) {
+canvas_add_from_toolbar :: proc(board: ^Canvas, width, height: f32) {
     center := [2]f32{width / 2, (height + CANVAS_BAR) / 2}
     half_card := canvas_new_card_size(board.zoom) * board.zoom / 2
     point := center - half_card
@@ -288,7 +289,7 @@ canvas_add_from_toolbar :: proc(board: ^Canvas, ed: ^Editor, width, height: f32)
             point = center - half_card
         }
     }
-    canvas_add_at(board, ed, point)
+    canvas_add_at(board, point)
 }
 
 canvas_open_prompt :: proc(board: ^Canvas) {
@@ -316,6 +317,7 @@ canvas_prompt_input :: proc(board: ^Canvas, ed: ^Editor, keys: []rl.KeyboardKey,
     if board.prompt == .CLOSE || board.prompt == .CONFIRM_OPEN {
         closing := board.prompt == .CLOSE
         for key in keys {
+            key := editor_escape_key(key, mods)
             #partial switch key {
                 case .ESCAPE:
                     canvas_cancel_pending_open(board)
@@ -344,6 +346,7 @@ canvas_prompt_input :: proc(board: ^Canvas, ed: ^Editor, keys: []rl.KeyboardKey,
         }
     }
     for key in keys {
+        key := editor_escape_key(key, mods)
         #partial switch key {
             case .ESCAPE:
                 canvas_cancel_pending_open(board)
@@ -456,7 +459,7 @@ canvas_handle_input :: proc(
         return true, len(keys) > 0 || len(chars) > 0
     }
     if board.color_picker_open {
-        return true, canvas_color_picker_input(board, theme, keys, width, height)
+        return true, canvas_color_picker_input(board, theme, keys, width, height, mods)
     }
     mouse := rl.GetMousePosition()
     pressed, down := rl.IsMouseButtonPressed(.LEFT), rl.IsMouseButtonDown(.LEFT)
@@ -501,7 +504,7 @@ canvas_handle_input :: proc(
         if pressed && mouse.y < CANVAS_BAR {
             buttons := canvas_toolbar_buttons(board, theme)
             if rl.CheckCollisionPointRec(mouse, buttons[0].rect) {
-                canvas_add_from_toolbar(board, ed, f32(width), f32(height))
+                canvas_add_from_toolbar(board, f32(width), f32(height))
             } else if rl.CheckCollisionPointRec(mouse, buttons[1].rect) {
                 canvas_open_prompt(board)
             } else if rl.CheckCollisionPointRec(mouse, buttons[2].rect) {
@@ -514,9 +517,9 @@ canvas_handle_input :: proc(
         for key in keys {
             if key == .N && mods == {} && board.key_mode == .NORMAL && !board.visual {
                 if mouse.y >= CANVAS_BAR && mouse.y < board_bottom && mouse.x >= 0 && mouse.x < f32(width) {
-                    canvas_add_at(board, ed, mouse)
+                    canvas_add_at(board, mouse)
                 } else {
-                    canvas_add_from_toolbar(board, ed, f32(width), f32(height))
+                    canvas_add_from_toolbar(board, f32(width), f32(height))
                 }
                 return true, true
             }
@@ -579,7 +582,7 @@ canvas_handle_input :: proc(
                 canvas_edit_edge(board, ed, edge)
             }
             else if index != 0 do canvas_edit_card(board, ed, index)
-            else do canvas_add_at(board, ed, mouse)
+            else do canvas_add_at(board, mouse)
             return true, true
         }
         board.last_click, board.last_click_point, board.last_click_node = now, mouse, index
@@ -597,7 +600,7 @@ canvas_handle_input :: proc(
 
     if board.drag != .NONE {
         for key in keys {
-            if key == .ESCAPE {
+            if editor_escape_key(key, mods) == .ESCAPE {
                 canvas_clear_drag(board)
                 board.last_click = 0
                 return true, true
@@ -662,15 +665,20 @@ canvas_draw_button :: proc(theme: ^Theme, rect: rl.Rectangle, label: string) {
     canvas_draw_text(theme, label, {rect.x + 8, rect.y + (rect.height - size) / 2}, theme.data.fg_color)
 }
 
-canvas_draw_arrow :: proc(tip, tail: [2]f32, color: rl.Color) {
+canvas_arrow_wings :: proc(tip, tail: [2]f32) -> (wings: [2][2]f32, ok: bool) {
     delta := tip - tail
     length := math.sqrt(delta.x * delta.x + delta.y * delta.y)
     if length < 2 do return
     direction := delta / length
     head := tip - direction * min(10, length * 0.5)
     wing := [2]f32{-direction.y, direction.x} * min(5, length * 0.5)
-    rl.DrawLineEx(tip, head + wing, 1.5, color)
-    rl.DrawLineEx(tip, head - wing, 1.5, color)
+    return {head + wing, head - wing}, true
+}
+
+canvas_draw_arrow :: proc(tip, tail: [2]f32, color: rl.Color) {
+    if wings, ok := canvas_arrow_wings(tip, tail); ok {
+        for wing in wings do rl.DrawLineEx(tip, wing, 1.5, color)
+    }
 }
 
 canvas_draw_edge_path :: proc(path: Canvas_Edge_Path, color: rl.Color, from_arrow, to_arrow: bool) {
@@ -697,7 +705,7 @@ canvas_draw_node_handles :: proc(rect: rl.Rectangle, accent: rl.Color) {
 
 canvas_draw_board :: proc(board: ^Canvas, ed: ^Editor, theme: ^Theme, width, height: i32, trace: ^Input_Frame_Trace) {
     bg, fg := theme.data.bg_color, theme.data.fg_color
-    accent, muted := theme.data.accent_color, theme.data.muted_color
+    accent, muted := canvas_focus_color(theme), theme.data.muted_color
     w, h := f32(width), f32(height)
     canvas_layout_group_titles(board, ed, theme, {w, h})
     if board.fit do canvas_frame_board(board, {w, h})
@@ -732,10 +740,10 @@ canvas_draw_board :: proc(board: ^Canvas, ed: ^Editor, theme: ^Theme, width, hei
         drop_target := board.drag_group == i + 1
         highlighted := selected || board.connect_from == i + 1 || picked || drop_target
         rl.DrawRectangleRec(rect, rl.ColorAlpha(rl.ColorLerp(bg, fg, 0.055), 0.55))
-        header_fill := rl.ColorLerp(bg, accent, 0.19) if picked || drop_target else rl.ColorLerp(bg, fg, 0.09)
+        header_fill := rl.ColorLerp(bg, accent, 0.19) if highlighted else rl.ColorLerp(bg, fg, 0.09)
         rl.DrawRectangleRec({rect.x, rect.y, rect.width, header}, header_fill)
         rl.DrawRectangleRec({rect.x, rect.y + header - 1, rect.width, 1}, border)
-        rl.DrawRectangleLinesEx(rect, 2 if drop_target else 1, accent if highlighted else border)
+        rl.DrawRectangleLinesEx(rect, 2 if highlighted else 1, accent if highlighted else border)
         if board.editing == i + 1 {
             canvas_inline_editor_begin(board, ed, theme, {w, h})
             editor_display_draw(ed, theme, width, height, trace, show_status = false, rasters = rasters)
@@ -744,13 +752,19 @@ canvas_draw_board :: proc(board: ^Canvas, ed: ^Editor, theme: ^Theme, width, hei
         }
         if selected do canvas_draw_node_handles(rect, accent)
     }
+    selected_path: Maybe(Canvas_Edge_Path)
+    selected_heads: [2]bool
     for item, i in edges {
         edge := item.(json.Object)
         path, ok := canvas_edge_path(board, nodes, edge)
         if !ok do continue
         color := accent if i + 1 == board.selected_edge else muted
         to_end := canvas_string(edge, "toEnd")
-        canvas_draw_edge_path(path, color, canvas_string(edge, "fromEnd") == "arrow", to_end == "" || to_end == "arrow")
+        from_arrow, to_arrow := canvas_string(edge, "fromEnd") == "arrow", to_end == "" || to_end == "arrow"
+        if i + 1 == board.selected_edge {
+            selected_path, selected_heads = path, {from_arrow, to_arrow}
+        }
+        canvas_draw_edge_path(path, color, from_arrow, to_arrow)
     }
 
     for item, i in nodes {
@@ -762,7 +776,6 @@ canvas_draw_board :: proc(board: ^Canvas, ed: ^Editor, theme: ^Theme, width, hei
         kind := canvas_string(node, "type")
         picked := canvas_visual_contains(board, i + 1)
         focused := selected || picked
-        focus := LOTUS_FOCUS if theme.data.light else accent
         fill := rl.ColorLerp(bg, fg, 0.035 if theme.data.light else 0.06)
         card_border := border
         value := canvas_string(node, "color")
@@ -773,9 +786,12 @@ canvas_draw_board :: proc(board: ^Canvas, ed: ^Editor, theme: ^Theme, width, hei
             fill = rl.ColorLerp(fill, tint, weight)
             card_border = rl.ColorLerp(border, tint, 0.65)
         }
-        if focused do fill = rl.ColorLerp(fill, display_selection_color(theme), 0.75 if theme.data.light else 0.55)
+        if focused {
+            selection := LOTUS_SELECTION if theme.data.light else rl.ColorLerp(bg, accent, 0.25)
+            fill = rl.ColorLerp(fill, selection, 0.75 if theme.data.light else 0.55)
+        }
         rl.DrawRectangleRec(rect, fill)
-        outline := focus if focused else accent if board.connect_from == i + 1 else card_border
+        outline := accent if focused || board.connect_from == i + 1 else card_border
         thickness: f32 = 2 if focused else 1
         rl.DrawRectangleLinesEx(rect, thickness, outline)
         if colored && rect.width >= 22 && rect.height >= 6 {
@@ -793,8 +809,18 @@ canvas_draw_board :: proc(board: ^Canvas, ed: ^Editor, theme: ^Theme, width, hei
         } else {
             canvas_draw_preview(board, theme, text, canvas_card_content(node, board), height, rasters)
         }
-        if selected do canvas_draw_node_handles(rect, focus)
+        if selected do canvas_draw_node_handles(rect, accent)
     }
+
+    visible := rl.Rectangle{0, CANVAS_BAR, w, max(0, h - CANVAS_BAR - editor_status_line_height(theme))}
+    if board.selected != 0 do canvas_draw_covered_node(board, nodes, board.selected, visible, accent)
+    if board.connect_from != 0 && board.connect_from != board.selected {
+        canvas_draw_covered_node(board, nodes, board.connect_from, visible, accent)
+    }
+    for index in board.visual_nodes {
+        if index != board.selected do canvas_draw_covered_node(board, nodes, index, visible, accent)
+    }
+    if path, ok := selected_path.?; ok do canvas_draw_covered_edge(board, nodes, path, selected_heads, visible, accent)
 
     for item, i in edges {
         if board.editing_edge == i + 1 do continue
@@ -834,7 +860,7 @@ canvas_draw_board :: proc(board: ^Canvas, ed: ^Editor, theme: ^Theme, width, hei
             canvas_draw_arrow(mouse, a, accent)
         }
     }
-    if board.key_mode == .CONNECT {
+    if board.key_mode == .CONNECT || board.key_mode == .CONNECT_CREATE {
         if board.selected != 0 && board.selected != board.connect_from {
             a, b, from_side, to_side := canvas_key_edge_anchors(board)
             canvas_draw_edge_path(canvas_edge_view_path(board, a, b, from_side, to_side), accent, false, true)
@@ -947,9 +973,14 @@ canvas_status_line :: proc(board: ^Canvas, ed: ^Editor) -> (line: Status_Line) {
             line.message = "h j k l · Enter to apply · Esc to cancel"
         case .CONNECT:
             line.label, line.muted = "CONNECT", false
-            line.message = "Shift+direction sets target · Option+direction sets source"
+            line.message = "h j k l to choose · Enter to connect · c for a new card"
+        case .CONNECT_CREATE:
+            line.label, line.muted = "CREATE", false
+            line.message = "h j k l to place a connected card · Esc to cancel"
         case .G_PREFIX:
-            line.message = "g · b to box · p for parent · c to connect"
+            line.message = "g · h j k l to create · c to connect · b to box · p for parent"
+        case .YANK_PREFIX:
+            line.message = "y · y to yank card"
     }
     return
 }
